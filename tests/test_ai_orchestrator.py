@@ -456,6 +456,20 @@ def test_model_upgrade_proposal_text_excludes_reason() -> None:
     assert "¿Quieres que lo use?" in result.text
 
 
+def test_propose_model_upgrade_description_excludes_missing_tool_case() -> None:
+    """La descripción de propose_model_upgrade debe indicar explícitamente que NO
+    se debe usar cuando el bloqueo es falta de herramienta/permiso/integración.
+
+    Test de contenido de string: el comportamiento real depende del modelo y no
+    es determinístico sin llamar a la API, pero la instrucción debe estar en el schema.
+    """
+    from app.cortex.tool_schemas.actions import PROPOSE_MODEL_UPGRADE_TOOL
+    desc = PROPOSE_MODEL_UPGRADE_TOOL["description"]
+    assert "herramienta" in desc, "debe mencionar el caso de herramienta faltante"
+    assert "system_access.yaml" in desc, "debe referenciar system_access.yaml como ejemplo"
+    assert "no propongas upgrade" in desc, "debe indicar explícitamente que no proponga upgrade"
+
+
 def test_after_tools_config_block_takes_priority_over_historical_data() -> None:
     """The verified config block must contain explicit instructions that its values
     take priority over any historical data found in search results.

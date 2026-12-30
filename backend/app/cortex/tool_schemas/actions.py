@@ -62,6 +62,11 @@ PROPOSE_MODEL_UPGRADE_TOOL = {
         "NUNCA la uses para mensajes puramente conversacionales que no contienen "
         "ninguna petición de acción real: confirmaciones de algo ya hecho, "
         "comentarios informales, charla casual, reacciones al turno anterior. "
+        "NUNCA la uses cuando el bloqueo real sea la falta de una herramienta, "
+        "permiso o integración (un servicio no permitido en system_access.yaml, "
+        "una capacidad que no tienes disponible en absoluto). Cambiar de modelo "
+        "no te da acceso a una herramienta que no existe. En ese caso, responde "
+        "directamente que no tienes esa capacidad — no propongas upgrade. "
         "NO la uses para conversación normal, preguntas cortas, "
         "tools simples o cualquier tarea que puedas resolver bien."
     ),
