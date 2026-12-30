@@ -259,3 +259,92 @@ def test_planner_message_includes_user_message() -> None:
         planner_history_limit=4,
     )
     assert "siguiente pregunta sobre anime" in ctx.planner_user_message
+
+
+# ---------------------------------------------------------------------------
+# 4. Bug fixes — memory_ctx and conflict_label (C5-01, C5-02)
+# ---------------------------------------------------------------------------
+
+def test_memory_ctx_contains_no_raw_message_number() -> None:
+    """Bug C5-01: memory_ctx must not expose the raw n_total integer to the model.
+
+    The fix replaces n_total with a qualitative label (corta/media/larga) and
+    adds 'uso interno' so the model knows not to repeat the number.
+    """
+    import re
+    from unittest.mock import patch
+
+    msgs = _make_conversation()
+    builder = PromptContextBuilder(get_recent_messages=_make_getter(msgs))
+
+    # Simulate n_total=324 — a large number that must NOT appear literally
+    with patch("app.chat.prompt_context._count_total_messages", return_value=324):
+        ctx = builder.build(
+            session=None,
+            message="hola",
+            history_limit=10,
+            planner_history_limit=4,
+        )
+
+    # The raw number must not appear in the user-facing context
+    assert "324" not in ctx.user_message_with_history, (
+        "Raw message count (324) leaked into user_message_with_history"
+    )
+    # 'uso interno' marker must be present
+    assert "uso interno" in ctx.user_message_with_history
+
+
+def test_memory_ctx_qualitative_label_larga() -> None:
+    """n_total >= 50 produces label 'larga'."""
+    from unittest.mock import patch
+
+    builder = PromptContextBuilder(get_recent_messages=lambda _s, limit: [])
+    with patch("app.chat.prompt_context._count_total_messages", return_value=100):
+        ctx = builder.build(session=None, message="hola", history_limit=10, planner_history_limit=4)
+    assert "larga" in ctx.user_message_with_history
+
+
+def test_memory_ctx_qualitative_label_corta() -> None:
+    """n_total < 15 produces label 'corta'."""
+    from unittest.mock import patch
+
+    builder = PromptContextBuilder(get_recent_messages=lambda _s, limit: [])
+    with patch("app.chat.prompt_context._count_total_messages", return_value=5):
+        ctx = builder.build(session=None, message="hola", history_limit=10, planner_history_limit=4)
+    assert "corta" in ctx.user_message_with_history
+
+
+def test_conflict_label_buckets() -> None:
+    """Bug C5-02: _conflict_label must return qualitative strings, not floats."""
+    from app.chat.prompt_context import _conflict_label
+
+    assert _conflict_label(0.0) == "latente"
+    assert _conflict_label(0.39) == "latente"
+    assert _conflict_label(0.4) == "presente"
+    assert _conflict_label(0.69) == "presente"
+    assert _conflict_label(0.7) == "alta"
+    assert _conflict_label(1.0) == "alta"
+
+
+def test_social_block_conflict_has_no_float() -> None:
+    """The social context block must not contain a float for conflict level."""
+    import re
+    from unittest.mock import patch
+    from sqlalchemy import text as sa_text
+    from app.chat.prompt_context import _build_social_context_block
+
+    fake_row = (1, 0.3, 0.6, 0.7, 0.7, 0.7, 0.7, 0.6, 0.85)
+
+    with patch(
+        "app.chat.prompt_context.Session",
+        create=True,
+    ):
+        from unittest.mock import MagicMock
+        mock_session = MagicMock()
+        mock_session.execute.return_value.fetchone.side_effect = [fake_row, None]
+        block = _build_social_context_block(mock_session, "user:1")
+
+    # Must not contain a float pattern like "0.85" or "nivel 0.85"
+    assert not re.search(r"\d+\.\d{2}", block), (
+        f"Float value leaked into social block: {block!r}"
+    )

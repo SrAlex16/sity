@@ -150,6 +150,14 @@ def _trust_avg_label(v: float) -> str:
     return "incipiente"
 
 
+def _conflict_label(v: float) -> str:
+    if v >= 0.7:
+        return "alta"
+    if v >= 0.4:
+        return "presente"
+    return "latente"
+
+
 def _familiarity_label(v: float) -> str:
     if v >= 0.5:
         return "muy conocida"
@@ -217,7 +225,7 @@ def _build_social_context_block(session: Session, session_id: str) -> str:
         f"- Confianza: {_trust_avg_label(trust_avg)}",
     ]
     if conflict >= 0.4:
-        lines.append(f"- Tensión acumulada: presente (nivel {conflict:.2f})")
+        lines.append(f"- Tensión acumulada: {_conflict_label(conflict)}")
     if reflection_content:
         lines.append(f"- Patrón observado: {reflection_content}")
     lines.append(
@@ -289,9 +297,10 @@ class PromptContextBuilder:
         time_block = render_time_context(build_time_context(raw_msgs))
 
         n_total = _count_total_messages(session_id)
+        _conv_len = "larga" if n_total >= 50 else ("media" if n_total >= 15 else "corta")
         memory_ctx = (
-            f"Contexto de memoria: estás en el mensaje {n_total} de esta conversación. "
-            f"Solo ves los últimos {history_limit} mensajes en el historial de abajo."
+            f"Contexto de memoria (uso interno — no menciones estos números explícitamente al usuario): "
+            f"conversación {_conv_len} (historial {'largo' if history_limit >= 20 else 'corto'} visible)."
         )
 
         social_block = _build_social_context_block(session, session_id)

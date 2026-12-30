@@ -500,7 +500,7 @@ class ChatAIOrchestrator:
         ))
         _proposal_text = (
             f"Esta tarea se beneficiaría del modelo más potente ({_strong}). "
-            f"{_reason}. ¿Quieres que lo use?"
+            f"¿Quieres que lo use?"
         )
         _snap = build_budget_snapshot(
             daily_used=get_today_token_usage(self.session),

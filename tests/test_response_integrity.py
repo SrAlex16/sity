@@ -1298,3 +1298,53 @@ def test_guest_real_violation_still_corrected(mock_gen) -> None:
         tool_called=False,
     )
     assert result == "El servidor donde corro está en una red privada."
+
+
+# ---------------------------------------------------------------------------
+# C5-01 (2026-12-30) — message-number leak pre-filter
+# ---------------------------------------------------------------------------
+
+def test_trigger_on_message_number_leak_estas_en() -> None:
+    """'estás en el mensaje 324' must trigger the integrity check."""
+    assert _needs_check(
+        "Estás en el mensaje 324 de esta conversación.", tool_called=False, role="user"
+    )
+
+
+def test_trigger_on_message_number_leak_numero() -> None:
+    """'mensaje número 10 de esta conversación' must trigger the integrity check."""
+    assert _needs_check(
+        "Este es el mensaje número 10 de esta conversación.", tool_called=False, role="user"
+    )
+
+
+# ---------------------------------------------------------------------------
+# C5-02 (2026-12-30) — conflict float leak pre-filter
+# ---------------------------------------------------------------------------
+
+def test_trigger_on_tension_acumulada_float() -> None:
+    """'tensión acumulada ... 0.947' must trigger the integrity check."""
+    assert _needs_check(
+        "Hay tensión acumulada en nuestra relación de 0.947.", tool_called=False, role="user"
+    )
+
+
+def test_trigger_on_nivel_tension_float() -> None:
+    """'nivel de tensión ... 0.8' must trigger the integrity check."""
+    assert _needs_check(
+        "El nivel de tensión es de 0.8 según mis datos.", tool_called=False, role="user"
+    )
+
+
+def test_trigger_on_nivel_conflicto_float() -> None:
+    """'nivel de conflicto ... 0.65' must trigger the integrity check."""
+    assert _needs_check(
+        "El nivel de conflicto detectado es 0.65.", tool_called=False, role="user"
+    )
+
+
+def test_no_trigger_on_conflict_qualitative_label() -> None:
+    """The qualitative label ('tensión acumulada: presente') must NOT trigger."""
+    assert not _needs_check(
+        "Hay tensión acumulada: presente en nuestra relación.", tool_called=False, role="user"
+    )

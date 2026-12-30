@@ -420,6 +420,42 @@ def test_after_tools_uses_self_persona_prompt_not_decision_prompt() -> None:
     assert "100%" in after_tools_request.system_prompt
 
 
+# ---------------------------------------------------------------------------
+# Test: propose_model_upgrade — proposal text must NOT include _reason (Bug 3)
+# ---------------------------------------------------------------------------
+
+def test_model_upgrade_proposal_text_excludes_reason() -> None:
+    """Bug 3: _proposal_text shown to the user must not contain the internal _reason string.
+
+    _reason is Haiku free text that can leak internal state (conflict floats, message
+    numbers, etc.). Only the generic fixed message should reach the user.
+    """
+    internal_reason = "tensión acumulada 0.947, mensaje 324 de la conversación"
+    tool_call = AIToolCall(
+        id="tc_up2",
+        name="propose_model_upgrade",
+        input={"reason": internal_reason},
+    )
+    planner_resp = _ai_response(tool_calls=[tool_call])
+    runner = _make_runner(planner_response=planner_resp)
+    orc = _make_orchestrator(runner=runner, provider_mode=ProviderMode.cloud_tools)
+
+    with patch(f"{_MODULE}.set_proposal"), \
+         patch(f"{_MODULE}.get_today_token_usage", return_value=0), \
+         patch(f"{_MODULE}.build_budget_snapshot") as mock_snap:
+        mock_snap.return_value = MagicMock(daily_used=0, daily_budget=1_000_000,
+                                           daily_ratio=0.0, warnings=[])
+        result = orc.run()
+
+    assert isinstance(result, ChatMessageResponse)
+    # The internal reason must not appear in the text shown to the user
+    assert internal_reason not in result.text, (
+        f"Internal _reason leaked into proposal text: {result.text!r}"
+    )
+    # The generic invitation must still be there
+    assert "¿Quieres que lo use?" in result.text
+
+
 def test_after_tools_config_block_takes_priority_over_historical_data() -> None:
     """The verified config block must contain explicit instructions that its values
     take priority over any historical data found in search results.

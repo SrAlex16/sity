@@ -24,9 +24,45 @@ Personality modulators:
 """
 from __future__ import annotations
 
+import math
+from datetime import timezone
+
 from sqlmodel import Session, select
 
 from app.memory.models import RelationshipEvidence, SocialProfile, utc_now
+
+# Conflict decays toward 0.0 with λ=0.025 → half-life ≈ 27.7 h (≈ 1 day)
+_CONFLICT_BASELINE: float = 0.0
+_CONFLICT_LAMBDA: float = 0.025
+_CONFLICT_MIN_ELAPSED_H: float = 1.0
+_CONFLICT_NEAR_BASELINE_EPS: float = 0.001
+
+
+def _decay_conflict(profile: SocialProfile, now_dt=None) -> None:
+    """Decay profile.conflict toward 0.0 using exponential decay since last_updated_at.
+
+    No-op when elapsed < 1 h or conflict is already at baseline.
+    Mutates profile in-place; does NOT set last_updated_at (caller does that).
+    """
+    if now_dt is None:
+        now_dt = utc_now()
+    last = profile.last_updated_at
+    if last is None:
+        return
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    elapsed_h = (now_dt - last).total_seconds() / 3600.0
+    if elapsed_h < _CONFLICT_MIN_ELAPSED_H:
+        return
+    x0 = profile.conflict
+    if abs(x0 - _CONFLICT_BASELINE) < _CONFLICT_NEAR_BASELINE_EPS:
+        return
+    profile.conflict = round(
+        _CONFLICT_BASELINE + (x0 - _CONFLICT_BASELINE) * math.exp(-_CONFLICT_LAMBDA * elapsed_h),
+        6,
+    )
 
 
 def get_or_create_social_profile(session: Session, user_id: int) -> SocialProfile:
@@ -96,6 +132,9 @@ def apply_appraisal_to_social_profile(
     em  = float(personality.get("empathy",       0.5))
 
     trust_mod = 1.0 - sk * 0.4     # [0.6, 1.0] — skeptical Sity trusts less readily
+
+    # Decay conflict toward baseline before applying new deltas
+    _decay_conflict(profile)
 
     # Capture pre-update values to compute actual deltas for evidence trail
     before: dict[str, float] = (

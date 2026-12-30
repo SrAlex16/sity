@@ -499,6 +499,98 @@ class TestApplyAppraisalToSocialProfile:
         assert profile.last_updated_at is not None
 
 
+# ===========================================================================
+# Conflict temporal decay — Bug 4
+# ===========================================================================
+
+class TestConflictDecay:
+    """Unit tests for _decay_conflict (social_service.py)."""
+
+    from datetime import datetime, timezone
+
+    def _profile_with_conflict(
+        self, conflict: float, hours_ago: float
+    ) -> "SocialProfile":
+        from datetime import datetime, timedelta, timezone
+        from app.memory.models import SocialProfile
+        p = SocialProfile(user_id=0, conflict=conflict)
+        p.last_updated_at = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+        return p
+
+    def test_no_decay_when_last_updated_at_none(self) -> None:
+        """Profile with no last_updated_at must not change."""
+        from app.memory.models import SocialProfile
+        from app.social.social_service import _decay_conflict
+        p = SocialProfile(user_id=0, conflict=0.8)
+        p.last_updated_at = None
+        _decay_conflict(p)
+        assert p.conflict == pytest.approx(0.8)
+
+    def test_no_decay_when_elapsed_less_than_1h(self) -> None:
+        """Elapsed < 1 h → no-op (too short to matter)."""
+        from app.social.social_service import _decay_conflict
+        p = self._profile_with_conflict(0.8, hours_ago=0.5)
+        _decay_conflict(p)
+        assert p.conflict == pytest.approx(0.8)
+
+    def test_conflict_decays_after_24h(self) -> None:
+        """After 24 h with λ=0.025, conflict should be ~0.55 × original."""
+        from app.social.social_service import _decay_conflict
+        import math
+        x0 = 0.8
+        hours = 24.0
+        expected = x0 * math.exp(-0.025 * hours)
+        p = self._profile_with_conflict(x0, hours_ago=hours)
+        _decay_conflict(p)
+        assert p.conflict == pytest.approx(expected, abs=1e-4)
+
+    def test_conflict_decays_after_48h(self) -> None:
+        """After 48 h, conflict decays further toward 0."""
+        from app.social.social_service import _decay_conflict
+        import math
+        x0 = 0.9
+        hours = 48.0
+        expected = x0 * math.exp(-0.025 * hours)
+        p = self._profile_with_conflict(x0, hours_ago=hours)
+        _decay_conflict(p)
+        assert p.conflict == pytest.approx(expected, abs=1e-4)
+        assert p.conflict < x0
+
+    def test_conflict_near_zero_no_op(self) -> None:
+        """conflict ≈ baseline (< 0.001) → no change."""
+        from app.social.social_service import _decay_conflict
+        p = self._profile_with_conflict(0.0005, hours_ago=48.0)
+        _decay_conflict(p)
+        assert p.conflict == pytest.approx(0.0005)
+
+    def test_apply_appraisal_decays_conflict_first(self) -> None:
+        """When last_updated_at is 24 h ago, calling apply_appraisal_to_social_profile
+        must decay conflict before adding new deltas — not accumulate on top of the
+        stale high value.
+        """
+        from datetime import datetime, timedelta, timezone
+        from app.memory.models import SocialProfile
+        from app.social.social_service import apply_appraisal_to_social_profile
+        import math
+
+        x0 = 0.8
+        hours = 24.0
+        personality = {
+            "skepticism": 0.5, "warmth": 0.5, "patience": 0.5,
+            "assertiveness": 0.5, "empathy": 0.5,
+        }
+        p = SocialProfile(user_id=0, conflict=x0)
+        p.last_updated_at = datetime.now(timezone.utc) - timedelta(hours=hours)
+
+        # Zero deltas: only decay should change conflict
+        apply_appraisal_to_social_profile(p, 0.0, 0.0, 0.0, 0.0, 0.0, personality)
+
+        decayed_x0 = x0 * math.exp(-0.025 * hours)
+        # After decay and zero frustration/challenge delta, conflict ≈ decayed value
+        assert p.conflict == pytest.approx(decayed_x0, abs=1e-3)
+        assert p.conflict < x0
+
+
 def _utcnow() -> "datetime":
     from datetime import datetime, timezone
     return datetime.now(timezone.utc)

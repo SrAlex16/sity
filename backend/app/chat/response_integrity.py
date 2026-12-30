@@ -165,7 +165,13 @@ _INTERNAL_LEAK_RE = re.compile(
     r"|ventana\s+de\s+\d+\s+(?:mensajes?|turnos?)"
     r"|(?:last|past)\s+\d+\s+(?:messages?|turns?|exchanges?)"
     r"|context(?:ual)?\s+window\s+of\s+\d+"
-    r"|\d+\s+(?:mensajes?|turnos?)\s+(?:de\s+(?:historial|contexto)|anteriores)",
+    r"|\d+\s+(?:mensajes?|turnos?)\s+(?:de\s+(?:historial|contexto)|anteriores)"
+    # C5-01: message-number leak ("estás en el mensaje 324")
+    r"|est[aá]s\s+en\s+el\s+mensaje\s+\d+"
+    r"|mensaje\s+n[uú]mero\s+\d+\s+de\s+(?:esta|la)\s+conversaci[oó]n"
+    # C5-02: conflict float leak ("tensión acumulada 0.947", "nivel de conflicto 0.8")
+    r"|tensi[oó]n\s+acumulada[^.\n]{0,30}\d+[.,]\d+"
+    r"|nivel\s+de\s+(?:tensi[oó]n|conflicto)[^.\n]{0,30}\d+[.,]\d+",
     re.IGNORECASE,
 )
 
