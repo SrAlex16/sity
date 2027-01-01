@@ -72,10 +72,11 @@ _VOSEO_SYSTEM = (
     "Sin explicaciones. Sin prefijos. Sin sufijos."
 )
 
+# Shared post-processing helpers for both dialect correctors (voseo + lexicon).
 # Detects rewrite-marker patterns that Haiku uses to announce the corrected text in
 # multi-block reasoning: "Reescrito sin voseo:\n\n{text}", "Texto corregido:\n\n{text}", etc.
 # The last occurrence in the response is used — any reasoning before the final marker is dropped.
-_VOSEO_REWRITE_MARKER_RE = re.compile(
+_DIALECT_REWRITE_MARKER_RE = re.compile(
     r"(?i)"
     r"(?:reescrito\s+sin\s+voseo"
     r"|texto\s+corregido"
@@ -86,7 +87,7 @@ _VOSEO_REWRITE_MARKER_RE = re.compile(
 
 # Detects single-line meta-commentary that Haiku occasionally leaks before the real text,
 # separated by "\n\n". Only matches clear reasoning markers — never legitimate Spanish text.
-_VOSEO_META_PREFIX_RE = re.compile(
+_DIALECT_META_PREFIX_RE = re.compile(
     r"(?i)"
     r"\bel texto\b|"
     r"\beste texto\b|"
@@ -126,7 +127,7 @@ def _normalize_voseo_haiku(text: str, *, trace_id: str) -> str:
             # Post-processing layer 1: multi-block reasoning with a rewrite marker.
             # Pattern: "...analysis...\n\nReescrito sin voseo:\n\n{text}" — use text
             # after the LAST such marker (handles self-correction mid-reasoning).
-            _marker_hits = list(_VOSEO_REWRITE_MARKER_RE.finditer(candidate))
+            _marker_hits = list(_DIALECT_REWRITE_MARKER_RE.finditer(candidate))
             if _marker_hits:
                 _after_marker = candidate[_marker_hits[-1].end():].strip()
                 if _after_marker:
@@ -140,7 +141,74 @@ def _normalize_voseo_haiku(text: str, *, trace_id: str) -> str:
                     after_s = after.strip()
                     if (
                         "\n" not in before_s
-                        and _VOSEO_META_PREFIX_RE.search(before_s)
+                        and _DIALECT_META_PREFIX_RE.search(before_s)
+                        and after_s
+                    ):
+                        candidate = after_s
+            return candidate
+        return text
+    except Exception:
+        return text
+
+
+_LEXICON_SYSTEM = (
+    "Eres un corrector de registro dialectal español. "
+    "Tu única tarea es detectar y corregir vocabulario, expresiones, modismos o "
+    "giros propios del español de Hispanoamérica en un texto que debe sonar como "
+    "castellano de España — sin importar si la palabra concreta aparece o no en "
+    "ningún ejemplo que se te haya dado antes. Juzga por tu conocimiento del "
+    "español real de cada región, no por una lista fija. "
+    "No toques voseo ni conjugaciones (ya se corrige en otro paso). "
+    "No cambies nada que ya suene natural en España.\n\n"
+    "Reglas:\n"
+    "1. Si detectas regionalismo(s) latinoamericano(s), reescribe SOLO esas partes "
+    "a su equivalente natural en España. No cambies el resto del texto.\n"
+    "2. Si no detectas ninguno, devuelve el texto EXACTAMENTE igual.\n"
+    "Responde SOLO con el texto resultante, empezando directamente con la primera "
+    "palabra. Sin explicaciones, prefijos ni comentarios."
+)
+
+
+def _normalize_lexicon_register(text: str, *, trace_id: str) -> str:
+    """Detect and correct Latin-American lexical regionalism via Haiku.
+
+    No regex pre-filter — there is no grammatical marker common to all lexical
+    regionalisms. Only guards: minimum length (> 15 chars stripped) and the same
+    character cap as the voseo normalizer. Returns original on any failure.
+    """
+    if len(text.strip()) <= 15:
+        return text
+    if len(text) > _MAX_VOSEO_NORM_CHARS:
+        return text
+    provider_name = os.getenv("SITY_AI_PROVIDER", "anthropic")
+    try:
+        from app.cortex.providers.factory import build_ai_provider
+        from app.cortex.schemas import AIRequest
+        provider = build_ai_provider(provider_name, model=_HAIKU_MODEL)
+        request = AIRequest(
+            trace_id=trace_id,
+            task_type="lexicon_register_normalization",
+            system_prompt=_LEXICON_SYSTEM,
+            user_message=text,
+            max_tokens=1500,
+            tools_enabled=False,
+        )
+        response = provider.generate(request)
+        if response.ok and response.text and len(response.text.strip()) > 5:
+            candidate = response.text.strip()
+            _marker_hits = list(_DIALECT_REWRITE_MARKER_RE.finditer(candidate))
+            if _marker_hits:
+                _after_marker = candidate[_marker_hits[-1].end():].strip()
+                if _after_marker:
+                    candidate = _after_marker
+            else:
+                if "\n\n" in candidate:
+                    before, _, after = candidate.partition("\n\n")
+                    before_s = before.strip()
+                    after_s = after.strip()
+                    if (
+                        "\n" not in before_s
+                        and _DIALECT_META_PREFIX_RE.search(before_s)
                         and after_s
                     ):
                         candidate = after_s
@@ -308,6 +376,21 @@ def build_final_ai_response(
                 level="INFO",
                 module="persona",
                 event="voseo_normalized",
+                trace_id=trace_id,
+                payload={"session_id": session_id, "language_override": language_override},
+            )
+            response.text = _corrected
+
+    # 4.6b. Normalize Latin-American lexical regionalism for es-ES and auto via Haiku.
+    # No regex pre-filter (no common grammatical marker for lexical regionalisms).
+    # Guard: len > 15 chars. Fallback: original on API failure.
+    if language_override in ("es-ES", "auto") and response.text:
+        _corrected = _normalize_lexicon_register(response.text, trace_id=trace_id)
+        if _corrected != response.text:
+            write_log(
+                level="INFO",
+                module="persona",
+                event="lexicon_register_normalized",
                 trace_id=trace_id,
                 payload={"session_id": session_id, "language_override": language_override},
             )

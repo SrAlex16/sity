@@ -24,7 +24,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.chat.final_response_builder import _normalize_voseo_haiku, _VOSEO_DETECT_RE
+from app.chat.final_response_builder import (
+    _normalize_voseo_haiku,
+    _normalize_lexicon_register,
+    _VOSEO_DETECT_RE,
+    _DIALECT_REWRITE_MARKER_RE,
+    _DIALECT_META_PREFIX_RE,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -426,12 +432,11 @@ def test_single_block_prefix_still_works_after_rewrite_marker_added():
 
 
 def test_rewrite_marker_regex_exported():
-    """_VOSEO_REWRITE_MARKER_RE is importable from final_response_builder."""
-    from app.chat.final_response_builder import _VOSEO_REWRITE_MARKER_RE
-    assert _VOSEO_REWRITE_MARKER_RE.search("Reescrito sin voseo:\n\n")
-    assert _VOSEO_REWRITE_MARKER_RE.search("Texto corregido:\n\n")
-    assert _VOSEO_REWRITE_MARKER_RE.search("Sin voseo:\n\n")
-    assert _VOSEO_REWRITE_MARKER_RE.search("Versión corregida:\n\n")
+    """_DIALECT_REWRITE_MARKER_RE (formerly _VOSEO_REWRITE_MARKER_RE) is importable."""
+    assert _DIALECT_REWRITE_MARKER_RE.search("Reescrito sin voseo:\n\n")
+    assert _DIALECT_REWRITE_MARKER_RE.search("Texto corregido:\n\n")
+    assert _DIALECT_REWRITE_MARKER_RE.search("Sin voseo:\n\n")
+    assert _DIALECT_REWRITE_MARKER_RE.search("Versión corregida:\n\n")
 
 
 # ---------------------------------------------------------------------------
@@ -537,6 +542,195 @@ def test_builder_es419_preserves_complex_voseo() -> None:
         result = _call_builder(original, language_override="es-419")
     mock_build.assert_not_called()
     assert result == original
+
+
+# ===========================================================================
+# _normalize_lexicon_register — corrector de registro léxico latinoamericano
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# Guards: longitud mínima y tope de caracteres
+# ---------------------------------------------------------------------------
+
+def test_lexicon_short_text_not_sent_to_haiku():
+    """len(text.strip()) <= 15 → Haiku no llamado, texto devuelto intacto."""
+    with patch("app.cortex.providers.factory.build_ai_provider") as mock_build:
+        result = _normalize_lexicon_register("Vale.", trace_id="t")
+    mock_build.assert_not_called()
+    assert result == "Vale."
+
+
+def test_lexicon_exactly_15_chars_not_sent():
+    text = "a" * 15
+    with patch("app.cortex.providers.factory.build_ai_provider") as mock_build:
+        result = _normalize_lexicon_register(text, trace_id="t")
+    mock_build.assert_not_called()
+    assert result == text
+
+
+def test_lexicon_16_chars_calls_haiku():
+    """len == 16 supera el guard — Haiku debe ser llamado."""
+    text = "a" * 16
+    resp = MagicMock()
+    resp.ok = True
+    resp.text = text
+    provider = MagicMock()
+    provider.generate.return_value = resp
+    with patch("app.cortex.providers.factory.build_ai_provider", return_value=provider):
+        _normalize_lexicon_register(text, trace_id="t")
+    provider.generate.assert_called_once()
+
+
+def test_lexicon_long_text_skips_haiku():
+    """Texto > _MAX_VOSEO_NORM_CHARS → Haiku no llamado."""
+    from app.chat.final_response_builder import _MAX_VOSEO_NORM_CHARS
+    long_text = "acá " * (_MAX_VOSEO_NORM_CHARS // 4 + 5)
+    assert len(long_text) > _MAX_VOSEO_NORM_CHARS
+    with patch("app.cortex.providers.factory.build_ai_provider") as mock_build:
+        result = _normalize_lexicon_register(long_text, trace_id="t")
+    mock_build.assert_not_called()
+    assert result == long_text
+
+
+# ---------------------------------------------------------------------------
+# Fallback en caso de fallo de API
+# ---------------------------------------------------------------------------
+
+def test_lexicon_api_failure_returns_original():
+    """Excepción del provider → texto original devuelto, nunca bloquea el turno."""
+    original = "Ponlo acá cuando termines, dale."
+    with patch("app.cortex.providers.factory.build_ai_provider",
+               side_effect=RuntimeError("timeout")):
+        result = _normalize_lexicon_register(original, trace_id="t")
+    assert result == original
+
+
+def test_lexicon_provider_returns_empty_falls_back():
+    original = "Ponlo acá cuando termines, dale."
+    resp = MagicMock()
+    resp.ok = True
+    resp.text = ""
+    provider = MagicMock()
+    provider.generate.return_value = resp
+    with patch("app.cortex.providers.factory.build_ai_provider", return_value=provider):
+        result = _normalize_lexicon_register(original, trace_id="t")
+    assert result == original
+
+
+# ---------------------------------------------------------------------------
+# Corrección léxica (mock del provider)
+# ---------------------------------------------------------------------------
+
+def test_lexicon_corrects_aca():
+    """'acá' → 'aquí' (regionalismo típico latinoamericano)."""
+    original = "Ponlo acá cuando termines."
+    corrected = "Ponlo aquí cuando termines."
+    with patch("app.cortex.providers.factory.build_ai_provider",
+               return_value=_mock_provider(corrected)):
+        result = _normalize_lexicon_register(original, trace_id="t")
+    assert result == corrected
+
+
+def test_lexicon_no_change_if_clean():
+    """Texto ya en registro peninsular → devuelto intacto."""
+    text = "Ponlo aquí cuando termines, venga."
+    with patch("app.cortex.providers.factory.build_ai_provider",
+               return_value=_mock_provider(text)):
+        result = _normalize_lexicon_register(text, trace_id="t")
+    assert result == text
+
+
+# ---------------------------------------------------------------------------
+# Integración — build_final_ai_response aplica corrector léxico en es-ES / auto
+# ---------------------------------------------------------------------------
+
+def test_builder_applies_lexicon_corrector_for_es_es():
+    """es-ES: corrector léxico aplicado cuando Haiku cambia algo."""
+    original = "Ponlo acá cuando puedas."
+    corrected = "Ponlo aquí cuando puedas."
+    with patch("app.cortex.providers.factory.build_ai_provider",
+               return_value=_mock_provider(corrected)):
+        result = _call_builder(original, language_override="es-ES")
+    assert result == corrected
+
+
+def test_builder_applies_lexicon_corrector_for_auto():
+    """auto (español por defecto): corrector léxico aplicado."""
+    original = "Ponlo acá y dale para adelante."
+    corrected = "Ponlo aquí y tira para adelante."
+    with patch("app.cortex.providers.factory.build_ai_provider",
+               return_value=_mock_provider(corrected)):
+        result = _call_builder(original, language_override="auto")
+    assert result == corrected
+
+
+def test_builder_does_not_apply_lexicon_corrector_for_es_419():
+    """es-419: corrector léxico nunca aplicado — registro latinoamericano es correcto."""
+    original = "Ponlo acá cuando puedas, dale."
+    with patch("app.cortex.providers.factory.build_ai_provider") as mock_build:
+        result = _call_builder(original, language_override="es-419")
+    mock_build.assert_not_called()
+    assert result == original
+
+
+def test_builder_does_not_apply_lexicon_corrector_for_en_us():
+    original = "Put it here when you can."
+    with patch("app.cortex.providers.factory.build_ai_provider") as mock_build:
+        result = _call_builder(original, language_override="en-US")
+    mock_build.assert_not_called()
+    assert result == original
+
+
+# ---------------------------------------------------------------------------
+# Logging — lexicon_register_normalized emitido solo cuando hay cambio
+# ---------------------------------------------------------------------------
+
+def test_lexicon_normalized_event_logged_when_changed():
+    original = "Ponlo acá cuando termines."
+    corrected = "Ponlo aquí cuando termines."
+    logged_events: list[dict] = []
+
+    def capture_log(**kwargs):
+        logged_events.append(kwargs)
+
+    with patch("app.chat.final_response_builder.write_log", side_effect=capture_log), \
+         patch("app.cortex.providers.factory.build_ai_provider",
+               return_value=_mock_provider(corrected)):
+        _call_builder(original, language_override="es-ES")
+
+    events = [e for e in logged_events if e.get("event") == "lexicon_register_normalized"]
+    assert len(events) == 1
+    assert events[0]["module"] == "persona"
+    assert events[0]["level"] == "INFO"
+
+
+def test_lexicon_normalized_event_not_logged_when_no_change():
+    text = "Ponlo aquí cuando termines, venga."
+    logged_events: list[dict] = []
+
+    def capture_log(**kwargs):
+        logged_events.append(kwargs)
+
+    with patch("app.chat.final_response_builder.write_log", side_effect=capture_log), \
+         patch("app.cortex.providers.factory.build_ai_provider",
+               return_value=_mock_provider(text)):
+        _call_builder(text, language_override="es-ES")
+
+    events = [e for e in logged_events if e.get("event") == "lexicon_register_normalized"]
+    assert len(events) == 0
+
+
+def test_lexicon_normalized_event_not_logged_for_es_419():
+    logged_events: list[dict] = []
+
+    def capture_log(**kwargs):
+        logged_events.append(kwargs)
+
+    with patch("app.chat.final_response_builder.write_log", side_effect=capture_log):
+        _call_builder("Ponlo acá dale.", language_override="es-419")
+
+    events = [e for e in logged_events if e.get("event") == "lexicon_register_normalized"]
+    assert len(events) == 0
 
 
 # ---------------------------------------------------------------------------
